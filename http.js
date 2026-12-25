@@ -28,6 +28,11 @@ export function application(issuer=origin(),approve) {
 
   app.disable('x-powered-by')
   app.get('/healthz',(_req,res)=>res.json({service:'one-c-mcp',ok:true}))
+  // Some clients start discovery at the origin before checking the /mcp challenge.
+  app.get('/.well-known/oauth-protected-resource',(req,res,next)=>{
+    req.url=new URL(getOAuthProtectedResourceMetadataUrl(resource)).pathname
+    next()
+  })
   app.use(mcpAuthRouter({
     provider,issuerUrl:new URL(issuer),resourceServerUrl:resource,
     scopesSupported:[scope],resourceName:'1C Accounting Demo'

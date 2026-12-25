@@ -25,12 +25,20 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
   assert.equal(denied.status,401)
   assert.ok(denied.headers.get('www-authenticate').includes(issuer+'/.well-known/oauth-protected-resource/mcp'))
   assert.equal((await (await request('/.well-known/oauth-protected-resource/mcp')).json()).resource,issuer+'/mcp')
+  assert.deepEqual(await (await request('/.well-known/oauth-protected-resource')).json(),
+    await (await request('/.well-known/oauth-protected-resource/mcp')).json())
   const metadata=await (await request('/.well-known/oauth-authorization-server')).json()
   assert.equal(metadata.registration_endpoint,issuer+'/register')
   const register=uri=>request('/register',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({redirect_uris:[uri],token_endpoint_auth_method:'none',client_name:'test'})})
   assert.equal((await register('https://example.com/callback')).status,400)
-  const redirect_uri='https://chatgpt.com/connector_platform_oauth_redirect'
+  assert.equal((await register('https://chatgpt.com/connector_platform_oauth_redirect')).status,201)
+  const redirect_uri='https://chatgpt.com/connector/oauth/callback_123-abc'
+  for (const bad of [redirect_uri+'/extra',redirect_uri+'?next=evil',redirect_uri+'#fragment',
+    redirect_uri.replace('.com/','.com.example.org/'),redirect_uri.replace('https:', 'http:'),
+    redirect_uri.replace('callback_123-abc','%2F')]) {
+    assert.equal((await register(bad)).status,400)
+  }
   const {client_id}=await (await register(redirect_uri)).json()
   assert.ok(client_id)
   async function connect() {
@@ -48,6 +56,7 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
     assert.equal(redirect.status,303)
     assert.equal((await allow(code)).status,403)
     const result=new URL(redirect.headers.get('location'))
+    assert.equal(result.origin+result.pathname,redirect_uri)
     assert.equal(result.searchParams.get('state'),'test')
     const token=(data)=>request('/token',{method:'POST',body:new URLSearchParams({client_id,resource:issuer+'/mcp',...data})})
     const exchange=code_verifier=>token({grant_type:'authorization_code',code:result.searchParams.get('code'),code_verifier,redirect_uri})

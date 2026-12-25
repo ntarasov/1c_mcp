@@ -7,6 +7,12 @@ const callbacks=new Set([
   'https://chatgpt.com/connector_platform_oauth_redirect',
   'https://platform.openai.com/apps-manage/oauth'
 ])
+// New ChatGPT connections can use a connection-specific callback ID.
+// Allow one unreserved path segment only, with no query, fragment or extra path.
+function allowedCallback(uri) {
+  return callbacks.has(uri) || (typeof uri==='string' &&
+    /^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/.test(uri))
+}
 const random=()=>randomBytes(32).toString('base64url')
 const now=()=>Math.floor(Date.now()/1000)
 
@@ -36,7 +42,7 @@ export function oauth(resource,approve=consumeCode) {
       getClient(id) { sweep();return clients.get(id)?.client },
       registerClient(client) {
         sweep()
-        if (!client.redirect_uris.length || !client.redirect_uris.every(uri=>callbacks.has(uri)) ||
+        if (!client.redirect_uris.length || !client.redirect_uris.every(allowedCallback) ||
             !['none','client_secret_post',undefined].includes(client.token_endpoint_auth_method) || clients.size>=200)
           throw new InvalidClientMetadataError('Only ChatGPT OAuth callbacks are supported')
         clients.set(client.client_id,{client,expires:now()+86400*30})
@@ -46,7 +52,7 @@ export function oauth(resource,approve=consumeCode) {
     authorize(client,params,res) {
       sweep()
       validate(params.resource,params.scopes)
-      if(!callbacks.has(params.redirectUri) || !/^[\w-]{43}$/.test(params.codeChallenge) || pending.size>=100)
+      if(!allowedCallback(params.redirectUri) || !/^[\w-]{43}$/.test(params.codeChallenge) || pending.size>=100)
         throw new InvalidRequestError('Invalid authorization request')
       const id=random()
       pending.set(id,{...params,clientId:client.client_id,expires:now()+300})
