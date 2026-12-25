@@ -1,4 +1,4 @@
-import {mkdtempSync,statSync,readdirSync,rmSync} from 'node:fs'
+import {readFileSync,mkdtempSync,statSync,readdirSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
@@ -54,7 +54,9 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
   const issuer='https://blue-sky-3000.app.github.dev'
   const code=randomBytes(24).toString('base64url')
   const lines=[]
-  const {app,close}=application(issuer,v=>v===code,undefined,line=>lines.push(line))
+  const dir=mkdtempSync(join(tmpdir(),'one-c-tokens-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const {app,close}=application(issuer,v=>v===code,dir,line=>lines.push(line))
   const server=app.listen(0,'127.0.0.1')
   await once(server,'listening')
   const base='http://127.0.0.1:'+server.address().port
@@ -127,9 +129,21 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
     const newAuth=await (await refresh()).json()
     assert.ok(newAuth.access_token)
     assert.equal((await refresh()).status,400)
-    return newAuth.access_token
+    return {newAuth,old:auth.refresh_token}
   }
-  const access=await connect(true)
+  const {newAuth,old}=await connect(true)
+  const access=newAuth.access_token
+  const stored=readFileSync(join(dir,readdirSync(dir)[0]),'utf8')
+  for(const value of [access,newAuth.refresh_token,old,code]) assert.ok(!stored.includes(value))
+  const {oauth}=await import('./oauth.js')
+  const reload=()=>oauth(new URL(issuer+'/mcp'),undefined,dir).provider
+  const restored=reload()
+  assert.equal(restored.verifyAccessToken(access).clientId,client_id)
+  const registration=restored.clientsStore.getClient(client_id)
+  assert.throws(()=>restored.exchangeRefreshToken(registration,old))
+  const rotated=restored.exchangeRefreshToken(registration,newAuth.refresh_token)
+  assert.throws(()=>reload().exchangeRefreshToken(registration,newAuth.refresh_token))
+  assert.equal(reload().verifyAccessToken(rotated.access_token).clientId,client_id)
   const authorization='Bearer '+access
   assert.equal((await request('/mcp',{headers:{authorization,origin:'https://other.invalid'}})).status,403)
   const client=new Client({name:'one-c-http-test',version:'1'})

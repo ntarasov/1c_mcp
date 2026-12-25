@@ -18,10 +18,11 @@ function allowedCallback(uri) {
 const random=()=>randomBytes(32).toString('base64url')
 const now=()=>Math.floor(Date.now()/1000)
 
-// Persist only dynamic client registrations, never sessions or bearer tokens.
+// Persist token digests only. Never write raw tokens, approval codes or 1C sessions.
+const digest=value=>createHash('sha256').update(value).digest('hex')
 function registrations(resource,dir) {
-  const clients=new Map()
-  if(!dir) return {clients,save(){}}
+  const clients=new Map(),access=new Map(),refresh=new Map()
+  if(!dir) return {clients,access,refresh,save(){}}
   const key=createHash('sha256').update(resource.href).digest('hex')
   const file=join(dir,'clients-'+key+'.json')
   mkdirSync(dir,{recursive:true,mode:0o700})
@@ -31,30 +32,38 @@ function registrations(resource,dir) {
   } catch(error) {
     if(error.code!=='ENOENT') throw new Error('Не удалось прочитать регистрации OAuth')
   }
-  for(const {client,expires} of rows) {
+  // Older versions stored just the client array.
+  const stored=Array.isArray(rows)?{clients:rows}:rows
+  for(const {client,expires} of stored.clients) {
     if(expires>now() && client.redirect_uris.length && client.redirect_uris.every(allowedCallback))
       clients.set(client.client_id,{client,expires})
   }
+  for(const [name,map] of Object.entries({access,refresh})) {
+    for(const [hash,record] of stored[name]??[]) {
+      if(record.expires>now() && clients.has(record.clientId)) map.set(hash,record)
+    }
+  }
   function save() {
     const tmp=file+'.'+random()
-    writeFileSync(tmp,JSON.stringify([...clients.values()]),{mode:0o600,flag:'wx'})
+    writeFileSync(tmp,JSON.stringify({clients:[...clients.values()],access:[...access],refresh:[...refresh]}),{mode:0o600,flag:'wx'})
     renameSync(tmp,file)
   }
-  if(rows.length!==clients.size) save()
-  return {clients,save}
+  if(stored.clients.length!==clients.size || (stored.access?.length??0)!==access.size ||
+     (stored.refresh?.length??0)!==refresh.size) save()
+  return {clients,access,refresh,save}
 }
 
 export function oauth(resource,approve=consumeCode,stateDir) {
   const tunnel=Boolean(process.env.CODESPACE_NAME) && resource.protocol==='https:'
   const cookieName='__Host-onec-consent'
   const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/'}
-  const {clients,save}=registrations(resource,stateDir)
-  const pending=new Map(),codes=new Map(),access=new Map(),refresh=new Map()
+  const {clients,access,refresh,save}=registrations(resource,stateDir)
+  const pending=new Map(),codes=new Map()
   function sweep() {
-    const count=clients.size
+    const count=clients.size+access.size+refresh.size
     for(const map of [clients,pending,codes,access,refresh])
       for(const [id,value] of map) if(value.expires<=now()) map.delete(id)
-    if(count!==clients.size) {
+    if(count!==clients.size+access.size+refresh.size) {
       try { save() } catch { console.error('Не удалось удалить истёкшие регистрации OAuth с диска') }
     }
   }
@@ -67,10 +76,19 @@ export function oauth(resource,approve=consumeCode,stateDir) {
     if(!record || record.expires<=now() || record.clientId!==client.client_id) throw new InvalidGrantError('Invalid or expired grant')
     return record
   }
-  function tokens(clientId,owner=random()) {
+  function tokens(clientId,owner=random(),previous) {
     const access_token=random(), refresh_token=random()
-    access.set(access_token,{clientId,owner,expires:now()+3600})
-    refresh.set(refresh_token,{clientId,owner,expires:now()+86400})
+    const a=digest(access_token),r=digest(refresh_token)
+    const old=refresh.get(previous)
+    if(old) refresh.delete(previous)
+    access.set(a,{clientId,owner,expires:now()+3600})
+    refresh.set(r,{clientId,owner,expires:now()+86400})
+    try { save() } catch(error) {
+      access.delete(a)
+      refresh.delete(r)
+      if(old) refresh.set(previous,old)
+      throw error
+    }
     return {access_token,refresh_token,scope,token_type:'Bearer',expires_in:3600}
   }
   const provider={
@@ -119,13 +137,13 @@ export function oauth(resource,approve=consumeCode,stateDir) {
       return tokens(row.clientId)
     },
     exchangeRefreshToken(client,token,scopes,requested) {
-      const row=grant(refresh,client,token)
+      const key=digest(token)
+      const row=grant(refresh,client,key)
       validate(requested,scopes)
-      refresh.delete(token)
-      return tokens(row.clientId,row.owner)
+      return tokens(row.clientId,row.owner,key)
     },
     verifyAccessToken(token) {
-      const row=access.get(token)
+      const row=access.get(digest(token))
       if(!row || row.expires<=now()) throw new InvalidTokenError('Invalid access token')
       return {token,clientId:row.clientId,expiresAt:row.expires,resource,scopes:[scope],extra:{owner:row.owner}}
     }
