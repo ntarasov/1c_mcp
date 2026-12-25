@@ -1,3 +1,6 @@
+import {mkdtempSync,statSync,readdirSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomBytes,createHash} from 'node:crypto'
@@ -133,5 +136,44 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
       assert.ok((await run('demo_rows',{form,limit:1})).rows.length)
       await run('demo_close',{form})
     } finally { await run('demo_logout',{}) }
+  }
+})
+
+test('OAuth client survives restart on the same issuer only',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'one-c-test-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const issuer='https://blue-sky-3000.app.github.dev'
+  async function start(host) {
+    const {app,close}=application(host,undefined,dir)
+    const server=app.listen(0,'127.0.0.1')
+    await once(server,'listening')
+    const base='http://127.0.0.1:'+server.address().port
+    return {base,async stop(){server.close();await close()}}
+  }
+  const redirect_uri='https://chatgpt.com/connector/oauth/persistence-test'
+  const first=await start(issuer)
+  let client_id
+  try {
+    const response=await fetch(first.base+'/register',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({redirect_uris:[redirect_uri],token_endpoint_auth_method:'client_secret_post'})})
+    assert.equal(response.status,201)
+    client_id=(await response.json()).client_id
+    assert.ok(client_id)
+    assert.equal(statSync(join(dir,readdirSync(dir)[0])).mode & 0o777,0o600)
+  } finally {await first.stop()}
+  for(const host of [issuer,'https://different.example.org']){
+    const next=await start(host)
+    try {
+      const query=new URLSearchParams({client_id,redirect_uri,response_type:'code',
+        code_challenge_method:'S256',code_challenge:randomBytes(32).toString('base64url')})
+      const r=await fetch(next.base+'/authorize?'+query,{redirect:'manual'})
+      if(host===issuer) {
+        assert.equal(r.status,200)
+        assert.match(await r.text(),/action="\/approve"/)
+      } else {
+        assert.equal(r.status,400)
+        assert.equal((await r.json()).error,'invalid_client')
+      }
+    } finally {await next.stop()}
   }
 })

@@ -1,4 +1,6 @@
-import {randomBytes} from 'node:crypto'
+import {mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {createHash,randomBytes} from 'node:crypto'
 import {InvalidClientMetadataError,InvalidGrantError,InvalidScopeError,InvalidTargetError,InvalidTokenError,InvalidRequestError} from '@modelcontextprotocol/sdk/server/auth/errors.js'
 import {consumeCode} from './connect.js'
 
@@ -16,14 +18,45 @@ function allowedCallback(uri) {
 const random=()=>randomBytes(32).toString('base64url')
 const now=()=>Math.floor(Date.now()/1000)
 
-export function oauth(resource,approve=consumeCode) {
+// Persist only dynamic client registrations, never sessions or bearer tokens.
+function registrations(resource,dir) {
+  const clients=new Map()
+  if(!dir) return {clients,save(){}}
+  const key=createHash('sha256').update(resource.href).digest('hex')
+  const file=join(dir,'clients-'+key+'.json')
+  mkdirSync(dir,{recursive:true,mode:0o700})
+  let rows=[]
+  try {
+    rows=JSON.parse(readFileSync(file,'utf8'))
+  } catch(error) {
+    if(error.code!=='ENOENT') throw new Error('Не удалось прочитать регистрации OAuth')
+  }
+  for(const {client,expires} of rows) {
+    if(expires>now() && client.redirect_uris.length && client.redirect_uris.every(allowedCallback))
+      clients.set(client.client_id,{client,expires})
+  }
+  function save() {
+    const tmp=file+'.'+random()
+    writeFileSync(tmp,JSON.stringify([...clients.values()]),{mode:0o600,flag:'wx'})
+    renameSync(tmp,file)
+  }
+  if(rows.length!==clients.size) save()
+  return {clients,save}
+}
+
+export function oauth(resource,approve=consumeCode,stateDir) {
   const tunnel=Boolean(process.env.CODESPACE_NAME) && resource.protocol==='https:'
   const cookieName='__Host-onec-consent'
   const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/'}
-  const clients=new Map(),pending=new Map(),codes=new Map(),access=new Map(),refresh=new Map()
+  const {clients,save}=registrations(resource,stateDir)
+  const pending=new Map(),codes=new Map(),access=new Map(),refresh=new Map()
   function sweep() {
+    const count=clients.size
     for(const map of [clients,pending,codes,access,refresh])
       for(const [id,value] of map) if(value.expires<=now()) map.delete(id)
+    if(count!==clients.size) {
+      try { save() } catch { console.error('Не удалось удалить истёкшие регистрации OAuth с диска') }
+    }
   }
   function validate(requested,scopes) {
     if (requested && requested.href!==resource.href) throw new InvalidTargetError('Wrong resource')
@@ -49,6 +82,10 @@ export function oauth(resource,approve=consumeCode) {
             !['none','client_secret_post',undefined].includes(client.token_endpoint_auth_method) || clients.size>=200)
           throw new InvalidClientMetadataError('Only ChatGPT OAuth callbacks are supported')
         clients.set(client.client_id,{client,expires:now()+86400*30})
+        try { save() } catch(error) {
+          clients.delete(client.client_id)
+          throw error
+        }
         return client
       }
     },

@@ -12,7 +12,7 @@ export function origin(env=process.env) {
   return 'http://127.0.0.1:3000'
 }
 
-const state=join(process.env.XDG_STATE_HOME || join(homedir(),'.local/state'),'one-c-mcp')
+export const state=join(process.env.XDG_STATE_HOME || join(homedir(),'.local/state'),'one-c-mcp')
 const file=join(state,'approval')
 const hash=code=>createHash('sha256').update(code).digest()
 

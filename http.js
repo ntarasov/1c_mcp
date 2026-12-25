@@ -6,13 +6,13 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {createServer} from './mcp.js'
 import {Menu} from './menu.js'
 import {Api} from './api.js'
-import {origin} from './connect.js'
+import {origin,state} from './connect.js'
 import {oauth,scope} from './oauth.js'
 
-export function application(issuer=origin(),approve) {
+export function application(issuer=origin(),approve,stateDir) {
   const app=express()
   const resource=new URL('/mcp',issuer)
-  const {provider,consent,sweep}=oauth(resource,approve)
+  const {provider,consent,sweep}=oauth(resource,approve,stateDir)
   const sessions=new Map()
   const api=new Api({profiles:{demo:{}},methods:{},publicDemo:true})
   const ttl=30*60*1000
@@ -83,7 +83,7 @@ export function application(issuer=origin(),approve) {
 }
 
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  const {app,close}=application()
+  const {app,close}=application(origin(),undefined,state)
   const server=app.listen(3000,'127.0.0.1',()=>{
     console.log(origin()+'/mcp')
     console.log('Для получения одноразового кода выполните npm run connect во втором терминале.')
