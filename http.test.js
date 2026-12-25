@@ -53,13 +53,26 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
   })
   const issuer='https://blue-sky-3000.app.github.dev'
   const code=randomBytes(24).toString('base64url')
-  const {app,close}=application(issuer,v=>v===code)
+  const lines=[]
+  const {app,close}=application(issuer,v=>v===code,undefined,line=>lines.push(line))
   const server=app.listen(0,'127.0.0.1')
   await once(server,'listening')
   const base='http://127.0.0.1:'+server.address().port
   t.after(async()=>{server.close();await close()})
   const request=(path,options={})=>fetch(base+path,{redirect:'manual',...options})
-  const denied=await request('/mcp',{method:'POST'})
+  const anonymous=new Client({name:'catalog-test',version:'1'})
+  t.after(()=>anonymous.close())
+  await anonymous.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp')))
+  const catalog=await anonymous.listTools()
+  assert.equal(catalog.tools.length,14)
+  assert.ok(catalog.tools.every(tool=>tool._meta.securitySchemes[0].type==='oauth2'
+    && tool._meta.securitySchemes[0].scopes[0]==='demo.read'))
+  assert.ok(lines.includes('[1C] POST /mcp tools/list 200'))
+  const rpc=body=>request('/mcp',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)})
+  const call={jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'demo_sections',arguments:{account:'seller'}}}
+  assert.equal((await rpc([{jsonrpc:'2.0',method:'tools/list',id:2},call])).status,401)
+  const denied=await rpc(call)
   assert.equal(denied.status,401)
   assert.ok(denied.headers.get('www-authenticate').includes(issuer+'/.well-known/oauth-protected-resource/mcp'))
   assert.equal((await (await request('/.well-known/oauth-protected-resource/mcp')).json()).resource,issuer+'/mcp')
@@ -123,6 +136,7 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
   t.after(()=>client.close())
   await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{authorization}}}))
   const {tools}=await client.listTools()
+  assert.deepEqual(tools,catalog.tools)
   assert.ok(tools.some(t=>t.name==='demo_sections'))
   assert.ok(tools.every(t=>t.name.startsWith('demo_') && t.annotations.readOnlyHint && !['demo_commit','demo_prepare'].includes(t.name)))
   if(process.env.TEST_HTTP_LIVE==='1') {
@@ -176,4 +190,17 @@ test('OAuth client survives restart on the same issuer only',async t=>{
       }
     } finally {await next.stop()}
   }
+})
+
+test('connection diagnostics exclude secrets, URLs and arbitrary parameters',async t=>{
+  const lines=[]
+  const {app,close}=application('https://example.org',undefined,undefined,line=>lines.push(line))
+  const server=app.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(async()=>{server.close();await close()})
+  const base='http://127.0.0.1:'+server.address().port
+  await fetch(base+'/token?state=private',{method:'POST',
+    body:new URLSearchParams({client_id:'private',client_secret:'private',code:'private'})})
+  await fetch(base+'/mcp',{method:'POST',headers:{authorization:'Bearer private'},body:'private'})
+  assert.deepEqual(lines,['[1C] POST /token 400 invalid_client','[1C] POST /mcp 401 invalid_token'])
 })

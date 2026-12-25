@@ -13,7 +13,7 @@ const remoteTools=new Set([
   'demo_report','demo_report_export','demo_report_rows'
 ])
 
-export function createServer(api,{remoteMenu}={}) {
+export function createServer(api,{remoteMenu,oauthScope}={}) {
   const server = new McpServer({name:'one-c-accounting',version:'0.1.0'})
   const profiles = Object.keys(api.config.profiles)
   const role = z.enum(profiles).describe('Профиль подключения. Права назначает сервер 1С.')
@@ -21,6 +21,7 @@ export function createServer(api,{remoteMenu}={}) {
     if (remoteMenu && !remoteTools.has(name)) return
     const options={description,inputSchema}
     if (remoteMenu) options.annotations={readOnlyHint:true,destructiveHint:false,openWorldHint:true}
+    if (oauthScope) options._meta={securitySchemes:[{type:'oauth2',scopes:[oauthScope]}]}
     server.registerTool(name,options,async args => {
       try {
         const value = await run(args)
