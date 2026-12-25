@@ -67,6 +67,11 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
   await anonymous.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp')))
   const catalog=await anonymous.listTools()
   assert.equal(catalog.tools.length,14)
+  for(const tool of catalog.tools) {
+    for(const field of Object.values(tool.inputSchema.properties)) {
+      if(field.pattern) assert.doesNotMatch(field.pattern,/\\[pP]\{/,tool.name)
+    }
+  }
   assert.ok(catalog.tools.every(tool=>tool._meta.securitySchemes[0].type==='oauth2'
     && tool._meta.securitySchemes[0].scopes[0]==='demo.read'))
   assert.ok(lines.includes('[1C] POST /mcp tools/list 200'))
@@ -151,6 +156,10 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
   await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{authorization}}}))
   const {tools}=await client.listTools()
   assert.deepEqual(tools,catalog.tools)
+  const invalid=await client.callTool({name:'demo_list_open',
+    arguments:{account:'seller',type:'Справочник',name:'Некорректное.Имя'}})
+  assert.ok(invalid.isError)
+  assert.match(invalid.content[0].text,/Invalid arguments/i)
   assert.ok(tools.some(t=>t.name==='demo_sections'))
   assert.ok(tools.every(t=>t.name.startsWith('demo_') && t.annotations.readOnlyHint && !['demo_commit','demo_prepare'].includes(t.name)))
   if(process.env.TEST_HTTP_LIVE==='1') {

@@ -4,7 +4,9 @@ import { Forms } from './forms.js'
 
 export function registerForms(tool,menu,account) {
   const form=z.string().uuid()
-  const name=z.string().regex(/^[\p{L}_][\p{L}\p{N}_]*$/u)
+  // Keep Unicode property escapes out of the JSON Schema sent to MCP clients.
+  const name=z.string().min(1).refine(value=>/^[\p{L}_][\p{L}\p{N}_]*$/u.test(value))
+    .describe('Имя метаданных 1С без пробелов и точек. Допустимы буквы, цифры и подчёркивания. Первая позиция — буква или подчёркивание.')
   const limit=z.int().min(1).max(100)
   function register(id,description,input,run) {
     tool('demo_'+id,description,{account,...input},({account,...args})=>
