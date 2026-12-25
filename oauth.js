@@ -1,0 +1,98 @@
+import {randomBytes} from 'node:crypto'
+import {InvalidClientMetadataError,InvalidGrantError,InvalidScopeError,InvalidTargetError,InvalidTokenError,InvalidRequestError} from '@modelcontextprotocol/sdk/server/auth/errors.js'
+import {consumeCode} from './connect.js'
+
+export const scope='demo.read'
+const callbacks=new Set([
+  'https://chatgpt.com/connector_platform_oauth_redirect',
+  'https://platform.openai.com/apps-manage/oauth'
+])
+const random=()=>randomBytes(32).toString('base64url')
+const now=()=>Math.floor(Date.now()/1000)
+
+export function oauth(resource,approve=consumeCode) {
+  const clients=new Map(),pending=new Map(),codes=new Map(),access=new Map(),refresh=new Map()
+  function sweep() {
+    for(const map of [clients,pending,codes,access,refresh])
+      for(const [id,value] of map) if(value.expires<=now()) map.delete(id)
+  }
+  function validate(requested,scopes) {
+    if (requested && requested.href!==resource.href) throw new InvalidTargetError('Wrong resource')
+    if (scopes?.some(s=>s!==scope)) throw new InvalidScopeError('Unsupported scope')
+  }
+  function grant(map,client,key) {
+    const record=map.get(key)
+    if(!record || record.expires<=now() || record.clientId!==client.client_id) throw new InvalidGrantError('Invalid or expired grant')
+    return record
+  }
+  function tokens(clientId,owner=random()) {
+    const access_token=random(), refresh_token=random()
+    access.set(access_token,{clientId,owner,expires:now()+3600})
+    refresh.set(refresh_token,{clientId,owner,expires:now()+86400})
+    return {access_token,refresh_token,scope,token_type:'Bearer',expires_in:3600}
+  }
+  const provider={
+    clientsStore:{
+      getClient(id) { sweep();return clients.get(id)?.client },
+      registerClient(client) {
+        sweep()
+        if (!client.redirect_uris.length || !client.redirect_uris.every(uri=>callbacks.has(uri)) ||
+            !['none','client_secret_post',undefined].includes(client.token_endpoint_auth_method) || clients.size>=200)
+          throw new InvalidClientMetadataError('Only ChatGPT OAuth callbacks are supported')
+        clients.set(client.client_id,{client,expires:now()+86400*30})
+        return client
+      }
+    },
+    authorize(client,params,res) {
+      sweep()
+      validate(params.resource,params.scopes)
+      if(!callbacks.has(params.redirectUri) || !/^[\w-]{43}$/.test(params.codeChallenge) || pending.size>=100)
+        throw new InvalidRequestError('Invalid authorization request')
+      const id=random()
+      pending.set(id,{...params,clientId:client.client_id,expires:now()+300})
+      res.set({'Content-Security-Policy':"default-src 'none'; form-action 'self' https://chatgpt.com https://platform.openai.com; frame-ancestors 'none'; base-uri 'none'",
+        'Referrer-Policy':'same-origin','Cache-Control':'no-store'})
+      res.type('html').send(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Подключение демо 1С</title><h1>Подключить демо 1С к ChatGPT?</h1>
+<p>ChatGPT получит доступ к чтению данных и выгрузке отчётов всех трёх демонстрационных пользователей.</p>
+<p>Если вы начали подключение, выполните <code>npm run connect</code> в терминале своего Codespace.</p>
+<form action="/approve" method="post"><input type="hidden" name="id" value="${id}">
+<label>Одноразовый код <input type="password" name="code" required autocomplete="off"></label>
+<button>Разрешить чтение</button></form></html>`)
+    },
+    challengeForAuthorizationCode(client,code) {
+      return grant(codes,client,code).codeChallenge
+    },
+    exchangeAuthorizationCode(client,code,verifier,redirectUri,requested) {
+      const row=grant(codes,client,code)
+      validate(requested)
+      if(redirectUri!==row.redirectUri) throw new InvalidGrantError('Incorrect callback')
+      codes.delete(code)
+      return tokens(row.clientId)
+    },
+    exchangeRefreshToken(client,token,scopes,requested) {
+      const row=grant(refresh,client,token)
+      validate(requested,scopes)
+      refresh.delete(token)
+      return tokens(row.clientId,row.owner)
+    },
+    verifyAccessToken(token) {
+      const row=access.get(token)
+      if(!row || row.expires<=now()) throw new InvalidTokenError('Invalid access token')
+      return {token,clientId:row.clientId,expiresAt:row.expires,resource,scopes:[scope],extra:{owner:row.owner}}
+    }
+  }
+  function consent(req,res) {
+    const row=pending.get(req.body?.id)
+    if(req.get('origin')!==resource.origin || !row || row.expires<=now() || !approve(req.body.code))
+      return res.status(403).send('Код недействителен или запрос устарел. Повторите подключение.')
+    pending.delete(req.body.id)
+    const code=random()
+    codes.set(code,{...row,expires:now()+60})
+    const dest=new URL(row.redirectUri)
+    dest.searchParams.set('code',code)
+    if (row.state) dest.searchParams.set('state',row.state)
+    res.set('Cache-Control','no-store').redirect(303,dest.href)
+  }
+  return {provider,consent,sweep}
+}

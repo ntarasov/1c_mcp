@@ -1,0 +1,85 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomBytes,createHash} from 'node:crypto'
+import {once} from 'node:events'
+import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import {application} from './http.js'
+import {origin} from './connect.js'
+
+test('Codespaces public origin uses the assigned name and forwarding domain',()=>{
+  assert.equal(origin({CODESPACE_NAME:'blue-sky',GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:'app.github.dev'}),
+    'https://blue-sky-3000.app.github.dev')
+})
+
+test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',async t=>{
+  const issuer='https://blue-sky-3000.app.github.dev'
+  const code=randomBytes(24).toString('base64url')
+  const {app,close}=application(issuer,v=>v===code)
+  const server=app.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const base='http://127.0.0.1:'+server.address().port
+  t.after(async()=>{server.close();await close()})
+  const request=(path,options={})=>fetch(base+path,{redirect:'manual',...options})
+  const denied=await request('/mcp',{method:'POST'})
+  assert.equal(denied.status,401)
+  assert.ok(denied.headers.get('www-authenticate').includes(issuer+'/.well-known/oauth-protected-resource/mcp'))
+  assert.equal((await (await request('/.well-known/oauth-protected-resource/mcp')).json()).resource,issuer+'/mcp')
+  const metadata=await (await request('/.well-known/oauth-authorization-server')).json()
+  assert.equal(metadata.registration_endpoint,issuer+'/register')
+  const register=uri=>request('/register',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({redirect_uris:[uri],token_endpoint_auth_method:'none',client_name:'test'})})
+  assert.equal((await register('https://example.com/callback')).status,400)
+  const redirect_uri='https://chatgpt.com/connector_platform_oauth_redirect'
+  const {client_id}=await (await register(redirect_uri)).json()
+  assert.ok(client_id)
+  async function connect() {
+    const verifier=randomBytes(32).toString('base64url')
+    const query=new URLSearchParams({client_id,redirect_uri,resource:issuer+'/mcp',state:'test',
+      response_type:'code',code_challenge_method:'S256',scope:'demo.read',
+      code_challenge:createHash('sha256').update(verifier).digest('base64url')})
+    const html=await (await request('/authorize?'+query)).text()
+    const id=html.match(/name="id" value="([^"]+)"/)?.[1]
+    assert.ok(id)
+    const allow=(value,source=issuer)=>request('/approve',{method:'POST',headers:{Origin:source},body:new URLSearchParams({code:value,id})})
+    assert.equal((await allow('invalid')).status,403)
+    assert.equal((await allow(code,'https://other.invalid')).status,403)
+    const redirect=await allow(code)
+    assert.equal(redirect.status,303)
+    assert.equal((await allow(code)).status,403)
+    const result=new URL(redirect.headers.get('location'))
+    assert.equal(result.searchParams.get('state'),'test')
+    const token=(data)=>request('/token',{method:'POST',body:new URLSearchParams({client_id,resource:issuer+'/mcp',...data})})
+    const exchange=code_verifier=>token({grant_type:'authorization_code',code:result.searchParams.get('code'),code_verifier,redirect_uri})
+    assert.equal((await exchange('a'.repeat(43))).status,400)
+    const auth=await (await exchange(verifier)).json()
+    assert.ok(auth.access_token)
+    assert.equal((await exchange(verifier)).status,400)
+    const refresh=()=>token({grant_type:'refresh_token',refresh_token:auth.refresh_token})
+    const newAuth=await (await refresh()).json()
+    assert.ok(newAuth.access_token)
+    assert.equal((await refresh()).status,400)
+    return newAuth.access_token
+  }
+  const access=await connect()
+  const authorization='Bearer '+access
+  assert.equal((await request('/mcp',{headers:{authorization,origin:'https://other.invalid'}})).status,403)
+  const client=new Client({name:'one-c-http-test',version:'1'})
+  t.after(()=>client.close())
+  await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{authorization}}}))
+  const {tools}=await client.listTools()
+  assert.ok(tools.some(t=>t.name==='demo_sections'))
+  assert.ok(tools.every(t=>t.name.startsWith('demo_') && t.annotations.readOnlyHint && !['demo_commit','demo_prepare'].includes(t.name)))
+  if(process.env.TEST_HTTP_LIVE==='1') {
+    const run=async(name,args)=>{
+      const result=await client.callTool({name,arguments:{account:'seller',...args}})
+      assert.ok(!result.isError,result.content[0].text)
+      return JSON.parse(result.content[0].text)
+    }
+    try {
+      const {form}=await run('demo_list_open',{type:'Справочник',name:'Контрагенты'})
+      assert.ok((await run('demo_rows',{form,limit:1})).rows.length)
+      await run('demo_close',{form})
+    } finally { await run('demo_logout',{}) }
+  }
+})

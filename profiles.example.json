@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "director": {"odataUser":"ONEC_DIRECTOR_USER","odataPassword":"ONEC_DIRECTOR_PASSWORD"},
+    "accountant": {"odataUser":"ONEC_ACCOUNTANT_USER","odataPassword":"ONEC_ACCOUNTANT_PASSWORD"},
+    "seller": {"odataUser":"ONEC_SELLER_USER","odataPassword":"ONEC_SELLER_PASSWORD"}
+  },
+  "methods": {}
+}

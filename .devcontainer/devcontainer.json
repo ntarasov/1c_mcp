@@ -1,0 +1,10 @@
+{
+  "name": "1C Accounting MCP",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:24-bookworm",
+  "forwardPorts": [3000],
+  "portsAttributes": {
+    "3000": { "label": "1C MCP · OAuth", "onAutoForward": "silent", "protocol": "http" }
+  },
+  "postCreateCommand": "npm ci --no-fund --no-audit",
+  "postStartCommand": "bash .devcontainer/start.sh"
+}

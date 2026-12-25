@@ -1,0 +1,18 @@
+{
+  "publicDemo": true,
+  "profiles": {"demo": {}},
+  "methods": {},
+  "demoMethods": {
+    "list_form": {
+      "description": "Запросить форму списка контрагентов. Возвращает название формы, включая промежуточную форму ожидания.",
+      "path": "ru/e1cib/logForm",
+      "verb": "POST",
+      "query": {"cmd":"query"},
+      "format": "json",
+      "body": {"root": {"key":"Справочник.Контрагенты.ФормаСписка","mw":0,"mh":0,"cw":0,"ch":0,"pres":false,"trdata":false,"cf":false}},
+      "capture": {"formKey":"json:response.remotekey"},
+      "output": {"names":"json:response.name"},
+      "roles": ["director","accountant"]
+    }
+  }
+}
