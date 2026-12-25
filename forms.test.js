@@ -131,3 +131,59 @@ test('Small reports use inline spreadsheet cells and preserve empty rows',async(
   const forms=new Forms(null,'director',{forms:new Map([['doc',{kind:'report',sheet}]])})
   assert.deepEqual(await forms.reportRows({form:'doc'}),{rows:[['Отчет'],[],[]],next:null})
 })
+
+test('Batch reuses a single form and reads complete pages before changing period',async()=>{
+  const {yearPeriods}=await import('./form-tools.js')
+  const periods=yearPeriods(2025)
+  assert.equal(periods.length,5)
+  assert.deepEqual(periods[0],{from:'2025-01-01',to:'2025-12-31'})
+  const forms=new Forms({},'director',{})
+  let opened=0,closed=0,schemas=0
+  forms.open=async()=>({id:++opened})
+  forms.schema=async()=>({id:++schemas})
+  forms.buildReport=async(form,schema,from,to,organization)=>{
+    assert.equal(form.id,1)
+    assert.equal(schema.id,1)
+    assert.equal(organization,'org')
+    return {sheet:{height:101,rowsItem:[{index:100,row:{c:[{t:from},{t:to}]}}]}}
+  }
+  forms.release=async()=>{closed++}
+  await assert.rejects(forms.batch('test',[{from:'2025-02-01',to:'2025-01-01'}]),/Начало периода/)
+  const result=await forms.batch('test',periods,'org')
+  assert.ok(result.complete)
+  assert.deepEqual(result.reports.map(r=>r.rows[100]),periods.map(p=>[p.from,p.to]))
+  assert.deepEqual([opened,closed,schemas],[1,1,1])
+  assert.equal(forms.state.forms,undefined)
+})
+
+test('Batch closes on failure, preserves complete periods only and bounds response size',async()=>{
+  const forms=new Forms({},'director',{})
+  const periods=['01','02'].map(month=>({from:'2025-'+month+'-01',to:'2025-'+month+'-28'}))
+  let closed=0
+  forms.open=forms.schema=async()=>({})
+  forms.release=async()=>{closed++}
+  forms.buildReport=async()=>({sheet:{height:1}})
+  let calls=0
+  forms.sheetRows=async()=>{
+    if(++calls===2) throw Error('failed')
+    return {rows:[['ok']]}
+  }
+  const r=await forms.batch('test',periods)
+  assert.equal(r.complete,false)
+  assert.equal(r.error,'failed')
+  assert.deepEqual(r.remaining,[periods[1]])
+  assert.equal(r.reports.length,1)
+  forms.sheetRows=async()=>({rows:[['я'.repeat(40000)]]})
+  assert.match((await forms.batch('test',periods)).error,/размер/)
+  forms.schema=async()=>{throw Error('HTTP 401')}
+  await assert.rejects(forms.batch('test',periods),/401/)
+  assert.equal(closed,3)
+})
+
+test('An empty 1C document is not a successful zero balance',async()=>{
+  const forms=new Forms({},'director',{})
+  forms.post=async(path,cmd,{prm})=>({request:prm.name==='СформироватьОтчетНаСервере'
+    ?{prm:{ret:{Property:[{name:'Статус',Value:'Выполнено'}]}}}
+    :{pchs:{structure:{v:[{changes:{fullDocument:{rowsItem:[{index:0,row:{empty:true}}]}}}]}}}})
+  await assert.rejects(forms.buildReport({},{structure:[]}),/пустой табличный документ/)
+})

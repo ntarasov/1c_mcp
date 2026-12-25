@@ -167,52 +167,90 @@ export class Forms {
     if (Boolean(from)!==Boolean(to) || from>to) throw Error('Укажите обе границы периода в хронологическом порядке')
     const form=await this.open({key:'Отчет.'+identifier(name)+'.Форма',prms:{prm:[]}})
     try {
-      let changes={}
-      const {structure}=await this.schema(form)
-      const root=structure.find(s=>s.name==='root')?.field
-      const resultIndex=root?.findIndex(f=>f.name==='Результат')
-      if (from || organization) {
-        const index=root?.findIndex(f=>f.name==='Отчет')
-        const fields=structure.find(s=>s.name===root?.[index]?.type?.name)?.field
-        const update=new Map()
-        function set(field,value) {
-          const i=fields?.findIndex(f=>f.name===field)
-          if (!(i>=0)) throw Error('Нет параметра отчёта '+field)
-          update.set(i,value)
-        }
-        if (from) {
-          set('НачалоПериода',from+'T00:00:00')
-          set('КонецПериода',to+'T00:00:00')
-        }
-        if (organization) {
-          const choices=root?.findIndex(f=>f.name==='СоответствиеОрганизаций')
-          const allowed=form.props.v[choices]?.Property?.some(p=>p.Value?.Property?.some(
-            item=>item.name==='Организация' && item.Value===organization))
-          if (!allowed) throw Error('Организация отсутствует в настройках отчёта')
-          set('Организация',organization)
-        }
-        const keys=[...update.keys()].sort((a,b)=>a-b)
-        changes={sinDesc:0,sin:0,seq:0,structure:{fields:String(index),v:[
-          {fields:keys.join(' '),v:keys.map(i=>update.get(i))}
-        ]}}
+      const {sheet,resultIndex}=await this.buildReport(form,await this.schema(form),from,to,organization)
+      return {form:store(this.state,{kind:'report',form,sheet,resultIndex}),title:form.dd?.m?.attl,height:sheet.height}
+    } catch (e) { await this.release(form);throw e }
+  }
+
+  async buildReport(form,{structure},from,to,organization) {
+    let changes={}
+    const root=structure.find(s=>s.name==='root')?.field
+    const resultIndex=root?.findIndex(f=>f.name==='Результат')
+    if (from || organization) {
+      const index=root?.findIndex(f=>f.name==='Отчет')
+      const fields=structure.find(s=>s.name===root?.[index]?.type?.name)?.field
+      const update=new Map()
+      function set(field,value) {
+        const i=fields?.findIndex(f=>f.name===field)
+        if (!(i>=0)) throw Error('Нет параметра отчёта '+field)
+        update.set(i,value)
       }
-      const invoke=async (name,types=[],params=[],pchs={})=>{
-        const result=await this.post('logForm','call',{
-          rKey:form.remotekey,id:form.id,fid:form.fid,fover:form.fover,
-          prm:{name,'#param':types,param:params},pchs,prms:form.prms,dd:form.dd
-        })
-        return result?.request
+      if (from) {
+        set('НачалоПериода',from+'T00:00:00')
+        set('КонецПериода',to+'T00:00:00')
       }
-      const job=await invoke('СформироватьОтчетНаСервере',[],[],changes)
-      const status=job?.prm?.ret?.Property?.find(p=>p.name==='Статус')?.Value
-      if (!['Выполнено','Выполняется'].includes(status)) throw Error('1С не подтвердила формирование отчёта')
-      if (status==='Выполняется') await delay(2500)
+      if (organization) {
+        const choices=root?.findIndex(f=>f.name==='СоответствиеОрганизаций')
+        const allowed=form.props.v[choices]?.Property?.some(p=>p.Value?.Property?.some(
+          item=>item.name==='Организация' && item.Value===organization))
+        if (!allowed) throw Error('Организация отсутствует в настройках отчёта')
+        set('Организация',organization)
+      }
+      const keys=[...update.keys()].sort((a,b)=>a-b)
+      changes={sinDesc:0,sin:0,seq:0,structure:{fields:String(index),v:[
+        {fields:keys.join(' '),v:keys.map(i=>update.get(i))}
+      ]}}
+    }
+    const invoke=async (name,types=[],params=[],pchs={})=>{
+      const result=await this.post('logForm','call',{
+        rKey:form.remotekey,id:form.id,fid:form.fid,fover:form.fover,
+        prm:{name,'#param':types,param:params},pchs,prms:form.prms,dd:form.dd
+      })
+      return result?.request
+    }
+    const job=await invoke('СформироватьОтчетНаСервере',[],[],changes)
+    const status=job?.prm?.ret?.Property?.find(p=>p.name==='Статус')?.Value
+    if (!['Выполнено','Выполняется'].includes(status)) throw Error('1С не подтвердила формирование отчёта')
+    // Poll only the result of the same job. Never start a second report on retry.
+    let empty=false
+    for (const wait of status==='Выполняется'?[500,2000,3000]:[0]) {
+      if (wait) await delay(wait)
       const result=await invoke('ЗагрузитьПодготовленныеДанныеНаСервере',[job.prm['#ret']],[job.prm.ret])
       const document=result?.pchs?.structure?.v?.find(v=>v?.changes?.fullDocumentWithoutContent || v?.changes?.fullDocument)?.changes
       const sheet=document?.fullDocumentWithoutContent??document?.fullDocument
-      if (!(sheet?.distributedKey || document?.fullDocument?.rowsItem) || !Number.isSafeInteger(sheet.height)) throw Error('Нет готового табличного документа')
-      return {form:store(this.state,{kind:'report',form,sheet,resultIndex}),title:form.dd?.m?.attl,height:sheet.height}
-    } catch (e) { await this.release(form);throw e }
+      empty=sheet?.height===0 || (sheet?.height==null && sheet?.rowsItem?.length===1 && sheet.rowsItem[0].row?.empty===true)
+      if ((sheet?.distributedKey || sheet?.rowsItem) && Number.isSafeInteger(sheet.height) && sheet.height>0)
+        return {sheet,resultIndex}
+    }
+    if (empty) throw Error('1С вернула пустой табличный документ. Проверьте настройки отчёта. Это не нулевые обороты.')
+    throw Error('Нет готового табличного документа')
+  }
+
+  async batch(name,periods,organization) {
+    if (periods.some(({from,to})=>from>to)) throw Error('Начало периода позже окончания')
+    const started=Date.now(),reports=[]
+    const form=await this.open({key:'Отчет.'+identifier(name)+'.Форма',prms:{prm:[]}})
+    let bytes=0,error
+    try {
+      const schema=await this.schema(form)
+      for (const {from,to} of periods) {
+        const {sheet}=await this.buildReport(form,schema,from,to,organization)
+        if (sheet.height>500) throw Error('Больше 500 строк. Используйте demo_report и demo_report_rows')
+        const rows=[]
+        for(let offset=0;offset<sheet.height;offset+=100) {
+          const page=await this.sheetRows(sheet,offset,100,'json')
+          bytes+=Buffer.byteLength(JSON.stringify(page.rows))
+          if(bytes>65536) throw Error('Превышен размер пакета. Используйте demo_report и demo_report_rows')
+          rows.push(...page.rows)
+        }
+        reports.push({from,to,rows})
+      }
+    } catch (e) {
+      if (/HTTP 40[12]/.test(e.message)) throw e
+      error=e.message
+    } finally { await this.release(form) }
+    const remaining=periods.slice(reports.length)
+    return {name,complete:!remaining.length,reports,remaining,error,elapsedMs:Date.now()-started}
   }
 
   async exportReport(id,format) {
@@ -239,6 +277,10 @@ export class Forms {
 
   async reportRows({form,offset=0,limit=50,format='json'}) {
     const {sheet}=this.get(form,'report')
+    return this.sheetRows(sheet,offset,limit,format)
+  }
+
+  async sheetRows(sheet,offset,limit,format) {
     const count=Math.max(0,Math.min(sheet.height-offset,limit))
     if (!count) return {rows:[],next:null}
     const indexes=Array.from({length:count},(_,i)=>offset+i)

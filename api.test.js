@@ -215,3 +215,27 @@ test('Menu scopes commands and authenticated requests to the selected account',a
   assert.deepEqual(await menu.logout('seller'),{closed:true})
   assert.ok(!menu.api.sessions.has('seller'))
 })
+
+test('Menu orders requests and logout per role and recovers after failure',async()=>{
+  const {Menu}=await import('./menu.js')
+  const menu=new Menu(new MockAgent())
+  for(const role of ['director','seller']) menu.states.set(role,{cache:new Map()})
+  const events=[]
+  const gate=Promise.withResolvers()
+  menu.closeSession=async role=>events.push('logout '+role)
+  const first=menu.run('director',async()=>{
+    events.push('first')
+    await gate.promise
+    throw Error('failed')
+  })
+  const next=menu.run('director',()=>events.push('next'))
+  const logout=menu.logout('director')
+  await menu.run('seller',()=>events.push('seller'))
+  assert.deepEqual(events,['first','seller'])
+  gate.resolve()
+  await assert.rejects(first,/failed/)
+  await Promise.all([next,logout])
+  assert.deepEqual(events,['first','seller','next','logout director'])
+  assert.equal(menu.tails.size,0)
+  await menu.api.dispatcher.close()
+})

@@ -10,7 +10,7 @@ import * as odata from './odata.js'
 const remoteTools=new Set([
   'demo_sections','demo_commands','demo_describe','demo_history','demo_logout',
   'demo_find','demo_open','demo_list_open','demo_rows','demo_card','demo_close',
-  'demo_report','demo_report_export','demo_report_rows'
+  'demo_report','demo_report_batch','demo_report_export','demo_report_rows'
 ])
 
 export function createServer(api,{remoteMenu,oauthScope}={}) {

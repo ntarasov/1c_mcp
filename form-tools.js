@@ -2,6 +2,11 @@ import { z } from 'zod'
 import { prepare,commit } from './changes.js'
 import { Forms } from './forms.js'
 
+export function yearPeriods(year) {
+  return [['01-01','12-31'],['01-01','03-31'],['04-01','06-30'],
+    ['07-01','09-30'],['10-01','12-31']].map(([start,end])=>({from:year+'-'+start,to:year+'-'+end}))
+}
+
 export function registerForms(tool,menu,account) {
   const form=z.string().uuid()
   // Keep Unicode property escapes out of the JSON Schema sent to MCP clients.
@@ -43,12 +48,24 @@ export function registerForms(tool,menu,account) {
   register('card','Прочитать реквизиты объекта и загруженные табличные части по key из demo_rows.',{
     form,key:z.string().uuid()
   },(forms,args)=>forms.card(args))
-  register('report','Сформировать стандартный отчёт с текущими настройками 1С. Пример имени ОборотноСальдоваяВедомость.',{
-    name,organization:z.string().uuid().optional(),from:z.iso.date().optional(),to:z.iso.date().optional()
-  },async(forms,{name,from,to,organization},state)=>{
+  async function checkReport(forms,state,name) {
     const commands=await menu.load(forms.role,state,'Отчеты')
     if (!commands.some(c=>c.name==='ОбщаяКоманда.'+name || c.name?.startsWith('Отчет.'+name+'.')))
       throw Error('Отчёт не найден в меню пользователя')
+  }
+  register('report_batch','Для анализа нескольких периодов предпочтите один вызов. Передайте year для ОСВ за год и четыре квартала или periods для 1–5 периодов. Возвращает строки, закрывает форму. Проверьте complete.',{
+    name:name.default('ОборотноСальдоваяВедомость'),organization:z.string().uuid().optional(),
+    year:z.int().min(1000).max(9999).optional(),
+    periods:z.array(z.object({from:z.iso.date(),to:z.iso.date()})).min(1).max(5).optional()
+  },async(forms,{name,year,periods,organization},state)=>{
+    if (Boolean(year)===Boolean(periods)) throw Error('Укажите либо year, либо periods')
+    await checkReport(forms,state,name)
+    return forms.batch(name,periods??yearPeriods(year),organization)
+  })
+  register('report','Сформировать стандартный отчёт с текущими настройками 1С. Пример имени ОборотноСальдоваяВедомость.',{
+    name,organization:z.string().uuid().optional(),from:z.iso.date().optional(),to:z.iso.date().optional()
+  },async(forms,{name,from,to,organization},state)=>{
+    await checkReport(forms,state,name)
     return forms.report(name,from,to,organization)
   })
   register('report_export','Сохранить сформированный отчёт штатным механизмом 1С. Возвращает файл в base64.',{

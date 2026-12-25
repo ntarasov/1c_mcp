@@ -66,7 +66,7 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
   t.after(()=>anonymous.close())
   await anonymous.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp')))
   const catalog=await anonymous.listTools()
-  assert.equal(catalog.tools.length,14)
+  assert.equal(catalog.tools.length,15)
   for(const tool of catalog.tools) {
     for(const field of Object.values(tool.inputSchema.properties)) {
       if(field.pattern) assert.doesNotMatch(field.pattern,/\\[pP]\{/,tool.name)
@@ -162,6 +162,19 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
   assert.match(invalid.content[0].text,/Invalid arguments/i)
   assert.ok(tools.some(t=>t.name==='demo_sections'))
   assert.ok(tools.every(t=>t.name.startsWith('demo_') && t.annotations.readOnlyHint && !['demo_commit','demo_prepare'].includes(t.name)))
+  if(process.env.TEST_BATCH_LIVE==='1') {
+    try {
+      const result=await client.callTool({name:'demo_report_batch',arguments:{account:'director',year:2025}})
+      assert.ok(!result.isError,result.isError?result.content[0].text:undefined)
+      const batch=JSON.parse(result.content[0].text)
+      assert.ok(batch.complete,batch.error)
+      assert.equal(batch.reports.length,5)
+      batch.reports.forEach(({rows},i)=>{
+        assert.ok(rows[1][0].includes(i?i+' квартал 2025':'за 2025'))
+        assert.equal(rows.at(-1)[0],'Итого')
+      })
+    } finally {await client.callTool({name:'demo_logout',arguments:{account:'director'}})}
+  }
   if(process.env.TEST_HTTP_LIVE==='1') {
     const run=async(name,args)=>{
       const result=await client.callTool({name,arguments:{account:'seller',...args}})

@@ -18,12 +18,22 @@ export class Menu {
   constructor(dispatcher) {
     this.api=new Api({profiles:Object.fromEntries(Object.keys(accounts).map(k=>[k,{}])),methods:{}},dispatcher)
     this.states=new Map()
-    this.busy=new Set()
+    this.tails=new Map()
   }
 
-  async run(role,fn) {
-    if (this.busy.has(role)) throw Error('Дождитесь окончания операции профиля')
-    this.busy.add(role)
+  // 1C requires ordered calls within a session. An error must not poison the queue.
+  async enqueue(role,task) {
+    const previous=this.tails.get(role) ?? Promise.resolve()
+    const result=previous.then(task)
+    const tail=result.then(()=>{},()=>{})
+    this.tails.set(role,tail)
+    try { return await result }
+    finally { if (this.tails.get(role)===tail) this.tails.delete(role) }
+  }
+  run(role,fn) {
+    return this.enqueue(role,()=>this.withSession(role,fn))
+  }
+  async withSession(role,fn) {
     try {
       let state=this.states.get(role)
       if (!state) {
@@ -42,7 +52,7 @@ export class Menu {
       if (!this.states.get(role)?.cache || /HTTP 40[12]/.test(e.message))
         await this.closeSession(role).catch(()=>{})
       throw e
-    } finally { this.busy.delete(role) }
+    }
   }
 
   async closeSession(role) {
@@ -55,14 +65,12 @@ export class Menu {
       this.api.reset(role)
     }
   }
-  async logout(role) {
-    if (this.busy.has(role)) throw Error('Дождитесь окончания операции профиля')
-    this.busy.add(role)
-    try { return await this.closeSession(role) }
-    finally { this.busy.delete(role) }
+  logout(role) {
+    return this.enqueue(role,()=>this.closeSession(role))
   }
   close() {
-    return Promise.allSettled([...this.states.keys()].map(role=>this.logout(role)))
+    const roles=new Set([...this.states.keys(),...this.tails.keys()])
+    return Promise.allSettled([...roles].map(role=>this.logout(role)))
   }
 
   history(role,limit) {
