@@ -26,6 +26,10 @@ export function application(issuer=origin(),approve) {
     }
   },60000).unref()
 
+  // Codespaces forwards to the IPv4 loopback listener. Trust only that hop.
+  if (process.env.CODESPACE_NAME) {
+    app.set('trust proxy',(ip,hop)=>hop===0 && ip==='127.0.0.1')
+  }
   app.disable('x-powered-by')
   app.get('/healthz',(_req,res)=>res.json({service:'one-c-mcp',ok:true}))
   // Some clients start discovery at the origin before checking the /mcp challenge.
@@ -80,6 +84,9 @@ export function application(issuer=origin(),approve) {
 
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const {app,close}=application()
-  const server=app.listen(3000,'127.0.0.1',()=>console.log(origin()+'/mcp'))
+  const server=app.listen(3000,'127.0.0.1',()=>{
+    console.log(origin()+'/mcp')
+    console.log('Для получения одноразового кода выполните npm run connect во втором терминале.')
+  })
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal,()=>server.close(()=>void close()))
 }

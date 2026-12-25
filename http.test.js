@@ -12,6 +12,35 @@ test('Codespaces public origin uses the assigned name and forwarding domain',()=
     'https://blue-sky-3000.app.github.dev')
 })
 
+test('Codespaces trusts only the local forwarding hop for OAuth rate limits',async t=>{
+  const previous=process.env.CODESPACE_NAME
+  t.after(()=>{
+    if(previous===undefined) delete process.env.CODESPACE_NAME
+    else process.env.CODESPACE_NAME=previous
+  })
+  delete process.env.CODESPACE_NAME
+  const local=application()
+  assert.equal(local.app.get('trust proxy'),false)
+  await local.close()
+  process.env.CODESPACE_NAME='blue-sky'
+  const {app,close}=application()
+  const trust=app.get('trust proxy fn')
+  assert.equal(trust('192.0.2.1',0),false)
+  assert.equal(trust('127.0.0.1',1),false)
+  app.get('/test-ip',(req,res)=>res.send(req.ip))
+  const server=app.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(async()=>{server.close();await close()})
+  const base='http://127.0.0.1:'+server.address().port
+  const headers={'X-Forwarded-For':'192.0.2.1, 198.51.100.2'}
+  assert.equal(await (await fetch(base+'/test-ip',{headers})).text(),'198.51.100.2')
+  const errors=t.mock.method(console,'error',()=>{})
+  const response=await fetch(base+'/register',{method:'POST',headers:{...headers,'Content-Type':'application/json'},
+    body:JSON.stringify({redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect'],token_endpoint_auth_method:'none'})})
+  assert.equal(response.status,201)
+  assert.equal(errors.mock.callCount(),0)
+})
+
 test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',async t=>{
   const issuer='https://blue-sky-3000.app.github.dev'
   const code=randomBytes(24).toString('base64url')
