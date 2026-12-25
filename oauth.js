@@ -17,6 +17,9 @@ const random=()=>randomBytes(32).toString('base64url')
 const now=()=>Math.floor(Date.now()/1000)
 
 export function oauth(resource,approve=consumeCode) {
+  const tunnel=Boolean(process.env.CODESPACE_NAME) && resource.protocol==='https:'
+  const cookieName='__Host-onec-consent'
+  const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/'}
   const clients=new Map(),pending=new Map(),codes=new Map(),access=new Map(),refresh=new Map()
   function sweep() {
     for(const map of [clients,pending,codes,access,refresh])
@@ -55,13 +58,15 @@ export function oauth(resource,approve=consumeCode) {
       if(!allowedCallback(params.redirectUri) || !/^[\w-]{43}$/.test(params.codeChallenge) || pending.size>=100)
         throw new InvalidRequestError('Invalid authorization request')
       const id=random()
-      pending.set(id,{...params,clientId:client.client_id,expires:now()+300})
+      const nonce=tunnel?random():undefined
+      if(tunnel) res.cookie(cookieName,nonce,{...cookieOptions,maxAge:300000})
+      pending.set(id,{...params,nonce,clientId:client.client_id,expires:now()+300})
       res.set({'Content-Security-Policy':"default-src 'none'; form-action 'self' https://chatgpt.com https://platform.openai.com; frame-ancestors 'none'; base-uri 'none'",
         'Referrer-Policy':'same-origin','Cache-Control':'no-store'})
       res.type('html').send(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Подключение демо 1С</title><h1>Подключить демо 1С к ChatGPT?</h1>
 <p>ChatGPT получит доступ к чтению данных и выгрузке отчётов всех трёх демонстрационных пользователей.</p>
-<p>Если вы начали подключение, выполните <code>npm run connect</code> в терминале своего Codespace.</p>
+<p>Форма действительна 5 минут. Выполните <code>npm run connect</code> во втором терминале своего Codespace. Вставьте последнюю строку без пробелов.</p>
 <form action="/approve" method="post"><input type="hidden" name="id" value="${id}">
 <label>Одноразовый код <input type="password" name="code" required autocomplete="off"></label>
 <button>Разрешить чтение</button></form></html>`)
@@ -90,8 +95,21 @@ export function oauth(resource,approve=consumeCode) {
   }
   function consent(req,res) {
     const row=pending.get(req.body?.id)
-    if(req.get('origin')!==resource.origin || !row || row.expires<=now() || !approve(req.body.code))
-      return res.status(403).send('Код недействителен или запрос устарел. Повторите подключение.')
+    res.set('Cache-Control','no-store')
+    const reject=message=>res.status(403).type('text').send(message)
+    if(!row || row.expires<=now())
+      return reject('Форма истекла или уже использована. Начните подключение заново в ChatGPT.')
+    // Codespaces may rewrite Origin. Require both browser Fetch Metadata and
+    // an independent host-only nonce from this exact authorization page.
+    const site=req.get('sec-fetch-site')
+    const samePage=tunnel && site==='same-origin' &&
+      req.get('cookie')?.split(';').some(pair=>pair.trim()===cookieName+'='+row.nonce)
+    if((site && site!=='same-origin') || (req.get('origin')!==resource.origin && !samePage))
+      return reject('Не удалось подтвердить источник формы. Разрешите cookie и откройте подключение заново в том же браузере.')
+    const value=req.body.code
+    if(typeof value!=='string' || !approve(value.trim()))
+      return reject('Код не подошёл или истёк. Вернитесь к форме и выполните npm run connect во втором терминале этого Codespace.')
+    if(tunnel) res.clearCookie(cookieName,cookieOptions)
     pending.delete(req.body.id)
     const code=random()
     codes.set(code,{...row,expires:now()+60})

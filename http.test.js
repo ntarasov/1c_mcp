@@ -42,6 +42,12 @@ test('Codespaces trusts only the local forwarding hop for OAuth rate limits',asy
 })
 
 test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',async t=>{
+  const previous=process.env.CODESPACE_NAME
+  process.env.CODESPACE_NAME='blue-sky'
+  t.after(()=>{
+    if(previous===undefined) delete process.env.CODESPACE_NAME
+    else process.env.CODESPACE_NAME=previous
+  })
   const issuer='https://blue-sky-3000.app.github.dev'
   const code=randomBytes(24).toString('base64url')
   const {app,close}=application(issuer,v=>v===code)
@@ -70,18 +76,26 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
   }
   const {client_id}=await (await register(redirect_uri)).json()
   assert.ok(client_id)
-  async function connect() {
+  async function connect(proxy=false) {
     const verifier=randomBytes(32).toString('base64url')
     const query=new URLSearchParams({client_id,redirect_uri,resource:issuer+'/mcp',state:'test',
       response_type:'code',code_challenge_method:'S256',scope:'demo.read',
       code_challenge:createHash('sha256').update(verifier).digest('base64url')})
-    const html=await (await request('/authorize?'+query)).text()
+    const page=await request('/authorize?'+query)
+    const cookie=page.headers.get('set-cookie').split(';')[0]
+    assert.match(cookie,/^__Host-onec-consent=/)
+    const html=await page.text()
     const id=html.match(/name="id" value="([^"]+)"/)?.[1]
     assert.ok(id)
-    const allow=(value,source=issuer)=>request('/approve',{method:'POST',headers:{Origin:source},body:new URLSearchParams({code:value,id})})
+    const allow=(value,source=issuer,extra={})=>request('/approve',{method:'POST',headers:{Origin:source,...extra},body:new URLSearchParams({code:value,id})})
     assert.equal((await allow('invalid')).status,403)
     assert.equal((await allow(code,'https://other.invalid')).status,403)
-    const redirect=await allow(code)
+    const local='http://localhost:3000'
+    const forwarded={'Sec-Fetch-Site':'same-origin',Cookie:cookie}
+    assert.equal((await allow(code,local,{'Sec-Fetch-Site':'same-origin'})).status,403)
+    assert.equal((await allow(code,local,{...forwarded,Cookie:cookie+'x'})).status,403)
+    assert.equal((await allow(code,local,{...forwarded,'Sec-Fetch-Site':'cross-site'})).status,403)
+    const redirect=proxy?await allow(' '+code+' ',local,forwarded):await allow(code)
     assert.equal(redirect.status,303)
     assert.equal((await allow(code)).status,403)
     const result=new URL(redirect.headers.get('location'))
@@ -99,7 +113,7 @@ test('OAuth, PKCE, read-only MCP, refresh rotation and connection isolation',asy
     assert.equal((await refresh()).status,400)
     return newAuth.access_token
   }
-  const access=await connect()
+  const access=await connect(true)
   const authorization='Bearer '+access
   assert.equal((await request('/mcp',{headers:{authorization,origin:'https://other.invalid'}})).status,403)
   const client=new Client({name:'one-c-http-test',version:'1'})
